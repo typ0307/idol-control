@@ -98,6 +98,10 @@
 import * as THREE from "three";
 "use strict";
 const W = 480, H = 800, LANE_L = 46, LANE_R = 434, BASE_Y = 742, CANNON_Y = 706;
+/* 3레인: 이동 장소는 오직 세 군데 */
+const LANES=[110,240,370], LANE_W=129;
+const laneCenter=i=>LANES[clamp(i,0,2)];
+const laneOfX=x=>x<175?0:x>305?2:1;
 const $ = id => document.getElementById(id);
 const clamp = (v,a,b)=>Math.max(a,Math.min(b,v));
 const rand = (a,b)=>a+Math.random()*(b-a);
@@ -124,7 +128,7 @@ let G = null;
 function newGame(){
   return {
     state:"playing", time:0, wave:0, endless:false, counter:false,
-    cannonX:W/2, targetX:W/2, firing:false, fireTimer:0, recoil:0,
+    cannonX:W/2, targetX:W/2, lane:1, firing:false, fireTimer:0, recoil:0,
     fireRate:9 + save.permFire*0.7, gateFire:0, troopPower:1, gateBonus:0, turrets:0, turretTimer:0,
     baseMax:100 + save.permBase*20, baseHP:100 + save.permBase*20,
     level:1, xp:0, xpNext:30, champ:0, ultCD:0, kills:0, runCoins:0,
@@ -132,6 +136,7 @@ function newGame(){
     queue:[], spawnTimer:0, spawnGap:0.8, waveState:"spawning", breakTimer:0,
     banner:"", bannerT:0, shake:0, towerHP:0, towerMax:0, counterT:0, cleared:false, waveTotal:1, shootSfxT:0, gateSfxT:0,
     keys:{}, boss:null, bossPending:-1, scrollSpeed:0, plateCycle:0, champReady:false, countPop:0, pendingStageClear:false, pendingCounter:false,
+    gateTimer:1.2, wallTimer:4.5, combo:0, comboT:0, fever:0, bossAtk:null, bossAtkT:5, laneGhostT:0,
   };
 }
 function banner(t){ G.banner=t; G.bannerT=2.2; }
@@ -157,7 +162,7 @@ function jingle(notes){ notes.forEach((f,i)=>setTimeout(()=>beep(f,.18,"triangle
 let uid=1;
 function spawnBlue(x,y,opts){
   if(G.blues.length>=650) return null;
-  const u=Object.assign({id:uid++,x:x+rand(-4,4),y,vx:rand(-8,8),r:7,hp:1,champ:false,passed:new Set(),bob:rand(0,6),age:0},opts||{});
+  const u=Object.assign({id:uid++,x:x+rand(-4,4),y,vx:rand(-8,8),r:7,hp:1,champ:false,passed:new Set(),bob:rand(0,6),age:0,lane:laneOfX(x)},opts||{});
   G.blues.push(u); return u;
 }
 const MOB = {
@@ -172,7 +177,8 @@ const MOB = {
 function spawnRed(type,x,y){
   if(G.reds.length>=650) return null;
   const d=MOB[type], scale=1+Math.max(0,G.wave-1)*0.06+(G.endless?(G.wave-10)*0.05:0);
-  const u={id:uid++,type,x:x==null?rand(LANE_L+24,LANE_R-24):x,y:y==null?128:y,
+  const lane=x==null?Math.floor(rand(0,3)):laneOfX(x);
+  const u={id:uid++,type,lane,x:x==null?laneCenter(lane)+rand(-32,32):x,y:y==null?128:y,
     vx:rand(-6,6),r:d.r,hp:Math.round(d.hp*(type==="normal"||type==="fast"||type==="mini"?1:scale)),
     maxHp:0,speed:d.speed*rand(.9,1.1)*(1+Math.max(0,G.wave-1)*0.012),dmg:d.dmg,xp:d.xp,
     color:d.color,bob:rand(0,6),healT:rand(.5,1.5),atkT:0,flash:0,age:0};
@@ -180,7 +186,7 @@ function spawnRed(type,x,y){
 }
 function spawnBoss(idx){
   const hp=Math.round(170+G.wave*38+(G.endless?(G.wave-10)*90:0));
-  const b={id:uid++,type:"boss",bossIdx:idx,x:W/2,y:168,vx:0,r:34,hp,maxHp:hp,
+  const b={id:uid++,type:"boss",bossIdx:idx,lane:1,targetLane:1,laneT:4,x:W/2,y:168,vx:0,r:34,hp,maxHp:hp,
     speed:17,dmg:20,xp:80,color:BOSS_DEFS[idx].color,bob:0,healT:1,atkT:0,flash:0,skillT:2.5,dashT:3,age:0,enterT:0};
   G.reds.push(b); G.boss=b; banner("⚠ BOSS · "+BOSS_DEFS[idx].code); beep(160,.35,"sawtooth");
   G.shake=Math.max(G.shake,7); vibrate(80); ringFx(SX(b.x),SZ(b.y),BOSS_DEFS[idx].accent,3.2);
@@ -190,59 +196,105 @@ function spawnBoss(idx){
 
 /* ---------- 웨이브 / 게이트 / 벽 ---------- */
 /* ---------- 스크롤 판 (Mob Control식: 게이트·벽 판이 아래로 내려옴) ---------- */
-const PLATE_GAP=70, PLATE_EXIT=682;
-function gateSide(t){ return {t, pool: t==="+15" ? 18+G.wave*2+G.gateBonus*5 : t==="minus20" ? 16+G.wave*2 : Infinity}; }
-function makeGateRow(y){
-  const pos=["x2","x2","x3","+15","+15","fire"];
-  let left,right;
-  if(G.counter){ left=gateSide(Math.random()<0.5?"x2":"x3"); right=gateSide("+15"); }
-  else{
-    const negChance=clamp(0.16+G.wave*0.04,0.2,0.52);
-    left=gateSide(choice(pos));
-    if(Math.random()<negChance){ right=gateSide(choice(["div2","minus20"])); }
-    else { let t=choice(pos); for(let k=0;k<4&&t===left.t;k++)t=choice(pos); right=gateSide(t); }
-    if(Math.random()<0.5)[left,right]=[right,left];
-  }
-  return {id:uid++,kind:"gate",y,left,right,split:W/2,moving:true,phase:rand(0,6),changeT:rand(7,12)};
+/* 게이트: 좌우 이동 없이 북쪽에서 남쪽으로 랜덤 레인에 내려옴. 맞으면 내구도가 깎여 깨짐 */
+const GATE_EXIT=700;
+function gateHP(t){
+  const w=G.wave;
+  return Math.round({x2:24+w*5,x3:38+w*6,"+15":20+w*3,fire:14+w*2,div2:18+w*4,minus20:18+w*3}[t]);
 }
-function makeWallAt(y){
-  const hp=Math.round((42+G.wave*30)*(0.85+Math.random()*0.5));
-  const wdt=rand(230,320), x=rand(LANE_L+4,LANE_R-4-wdt);
-  const nSeg=Math.max(5,Math.round(wdt/34));
-  const segs=[];
+function makeGate(y,lane,forceT){
+  const pos=["x2","x2","x3","+15","+15","fire"];
+  let t=forceT;
+  if(!t){
+    if(G.counter)t=choice(["x2","x3","+15"]);
+    else{
+      const negChance=clamp(0.18+G.wave*0.035,0.22,0.48);
+      t=Math.random()<negChance?choice(["div2","minus20"]):choice(pos);
+    }
+  }
+  const hp=gateHP(t);
+  return {id:uid++,kind:"gate",lane:lane==null?Math.floor(rand(0,3)):lane,
+    x:0,y:y==null?118:y,t,neg:t==="div2"||t==="minus20",
+    pool:t==="+15"?18+G.wave*2+G.gateBonus*5:t==="minus20"?16+G.wave*2:Infinity,
+    hp,maxHp:hp,flashT:0,shakeT:0,dead:false,_grp:null};
+}
+function makeWallAt(y,lane){
+  lane=lane==null?Math.floor(rand(0,3)):lane;
+  const hp=Math.round((46+G.wave*26)*(0.85+Math.random()*0.5));
+  const wdt=LANE_W-8, x=laneCenter(lane)-wdt/2;
+  const nSeg=4, segs=[];
   for(let k=0;k<nSeg;k++)segs.push({hp:hp/nSeg,maxHp:hp/nSeg});
-  return {id:uid++,kind:"wall",x,y,w:wdt,h:26,hp,maxHp:hp,shakeT:0,segs,nSeg};
+  return {id:uid++,kind:"wall",lane,x,y:y==null?118:y,w:wdt,h:26,hp,maxHp:hp,shakeT:0,segs,nSeg};
 }
 function initPlates(){
-  G.gates=[makeGateRow(580),makeGateRow(440),makeGateRow(300)];
-  G.walls=G.counter?[]:[makeWallAt(510),makeWallAt(370),makeWallAt(230)];
-  G.plateCycle=0;
+  G.gates=[makeGate(300,Math.floor(rand(0,3)),"x2"),makeGate(470,Math.floor(rand(0,3)),"+15")];
+  G.walls=G.counter?[]:[makeWallAt(390,Math.floor(rand(0,3)))];
+  G.gateTimer=2.2; G.wallTimer=5;
 }
 function makeGates(counter){ if(!G.gates.length)initPlates(); }
 function makeWalls(){ if(!G.gates.length)initPlates(); }
+function plateSpeed(){
+  let sp=50+Math.min(20,G.wave*2.2);
+  if(G.boss)sp*=0.8;
+  if(G.waveState==="break")sp*=0.45;
+  return sp;
+}
 function scrollPlates(dt){
-  let sp=21+Math.min(11,G.wave*0.9);
-  if(G.boss)sp*=0.45;                 /* 보스전: 스크롤 감속 */
-  if(G.counter)sp*=0.9;
-  if(G.waveState==="break")sp*=0.5;
+  const sp=plateSpeed();
   G.scrollSpeed=sp;
-  const plates=[...G.gates,...G.walls];
-  for(const pl of plates)pl.y+=sp*dt;
-  for(const pl of plates){
-    if(pl.y>PLATE_EXIT){
-      const topY=Math.min(...plates.map(q=>q.y))-PLATE_GAP;
-      G.plateCycle++;
-      if(pl.kind==="gate"){
-        const fresh=makeGateRow(topY);
-        Object.assign(pl,fresh,{_grp:pl._grp,_panels:pl._panels,_posts:pl._posts});
-        if(pl._panels){ pl._panels[0].gate=pl.left; pl._panels[1].gate=pl.right; }
-      }else if(G.counter){
-        pl.y=topY; pl.hp=0; pl.segs.forEach(sg=>sg.hp=0);
-      }else{
-        const fresh=makeWallAt(topY);
-        Object.assign(pl,fresh,{_mesh:null,_txt:null,_bricks:null,_broken:false,_holeShown:false});
+  for(const g of G.gates){ g.y+=sp*dt; g.x=laneCenter(g.lane);
+    if(g.flashT>0)g.flashT-=dt; if(g.shakeT>0)g.shakeT-=dt; }
+  for(const w of G.walls)w.y+=sp*dt;
+  G.gates=G.gates.filter(g=>!g.dead&&g.y<GATE_EXIT);
+  G.walls=G.walls.filter(w=>w.y<GATE_EXIT);
+  /* 랜덤 레인 스폰 */
+  if(G.waveState==="spawning"||G.counter){
+    G.gateTimer-=dt;
+    if(G.gateTimer<=0&&G.gates.length<5){
+      G.gateTimer=clamp(2.7-G.wave*0.09,1.7,2.7)*rand(0.85,1.2);
+      const used=new Set(G.gates.filter(g=>g.y<230).map(g=>g.lane));
+      const free=[0,1,2].filter(l=>!used.has(l));
+      if(free.length){
+        G.gates.push(makeGate(112,choice(free)));
+        if(G.wave>=3&&Math.random()<0.35&&free.length>1){
+          const rest=free.filter(l=>l!==G.gates[G.gates.length-1].lane);
+          if(rest.length)G.gates.push(makeGate(112,choice(rest)));
+        }
       }
     }
+    if(!G.counter){
+      G.wallTimer-=dt;
+      if(G.wallTimer<=0&&G.walls.length<3){
+        G.wallTimer=clamp(6.2-G.wave*0.25,3.8,6.2)*rand(0.85,1.25);
+        G.walls.push(makeWallAt(112));
+      }
+    }
+  }
+}
+function damageGate(g,dmg){
+  if(g.dead)return;
+  g.hp-=dmg; g.flashT=0.09; g.shakeT=0.12;
+  if(Math.random()<0.3)burst(g.x+rand(-40,40),g.y,g.neg?"#f23b30":"#57b6ff",2);
+  if(g.hp<=0)breakGate(g);
+}
+function breakGate(g){
+  g.dead=true;
+  const col=g.neg?"#f23b30":"#57b6ff";
+  burstWorld(SX(g.x),1.1,SZ(g.y),col,42,4.2);
+  burstWorld(SX(g.x),1.1,SZ(g.y),"#ffffff",22,3.2);
+  ringFx(SX(g.x),SZ(g.y),col,2.4);
+  beep(150,.28,"triangle",.1); setTimeout(()=>beep(920,.16,"sine",.06),60);
+  vibrate(40); G.shake=Math.max(G.shake,3.5);
+  const bonus=(g.neg?4:3)+(G.fever>0?2:0);
+  addCoins(bonus);
+  floatText(g.x,g.y-34,"게이트 파괴 +"+bonus+"🪙",g.neg?"#ffb3ab":"#bfe6ff");
+  addCombo(5);
+}
+function addCombo(n){
+  G.combo+=n; G.comboT=2.6;
+  if(G.combo>=30&&G.fever<=0){
+    G.fever=6; banner("🔥 피버 타임! 연사·코인 보너스");
+    jingle([784,988,1175,1568]); vibrate(70);
   }
 }
 function wallSegAt(w,x){
@@ -296,8 +348,8 @@ function startCounter(){
   G.counter=true; G.waveState="counter"; G.counterT=26;
   G.towerMax=G.towerHP=420; G.reds.length=0; G.queue=[];
   G.walls.forEach(w=>{w.hp=0;w.segs.forEach(sg=>sg.hp=0);});
-  G.gates.forEach(g=>{ g.left=gateSide("x2"); g.right=gateSide("+15");
-    if(g._panels){g._panels[0].gate=g.left;g._panels[1].gate=g.right;} });
+  G.gates.forEach(g=>{ const fresh=makeGate(g.y,g.lane,Math.random()<0.5?"x2":"+15");
+    Object.assign(g,fresh,{_grp:g._grp}); });
   banner("🔥 반격! 빨간 탑을 부숴라");
 }
 function waveCleared(){
@@ -321,9 +373,9 @@ function applyGate(u,g){
   sfxGate(neg);
   if(g.t==="x2"||g.t==="x3"){
     const n=(g.t==="x2"?1:2)+(Math.random()<G.gateBonus*0.08?1:0);
-    for(let i=0;i<n;i++){ const c=spawnBlue(u.x+rand(-20,20),u.y+rand(-4,8)); if(c)c.passed=new Set(u.passed); }
+    for(let i=0;i<n;i++){ const c=spawnBlue(u.x+rand(-20,20),u.y+rand(-4,8),{lane:u.lane}); if(c)c.passed=new Set(u.passed); }
   } else if(g.t==="+15"){
-    if(g.pool>0){ g.pool--; const c=spawnBlue(u.x+rand(-16,16),u.y+6); if(c)c.passed=new Set(u.passed); }
+    if(g.pool>0){ g.pool--; const c=spawnBlue(u.x+rand(-16,16),u.y+6,{lane:u.lane}); if(c)c.passed=new Set(u.passed); }
   } else if(g.t==="fire"){
     G.gateFire=Math.min(6,G.gateFire+0.004);
   } else if(g.t==="div2"){
@@ -335,12 +387,12 @@ function applyGate(u,g){
 
 /* ---------- 전투 ---------- */
 function killRed(u,byUlt){
-  u.dead=true; G.kills++;
+  u.dead=true; G.kills++; addCombo(1);
   burst(u.x,u.y,u.type==="boss"?"#ffd23e":u.color,u.type==="boss"?46:8);
   gainXP(u.xp);
   G.champ=Math.min(100,G.champ+(u.type==="boss"?40:0.55));
-  if(Math.random()<0.16||u.type==="boss"){ const c=u.type==="boss"?60:1; addCoins(c); if(u.type==="boss")floatText(u.x,u.y-40,"+"+c+"🪙","#ffd23e"); }
-  if(u.type==="splitter"){ for(let i=0;i<2;i++) spawnRed("mini",u.x+rand(-14,14),u.y+rand(-6,10)); }
+  if(Math.random()<(G.fever>0?0.3:0.16)||u.type==="boss"){ const c=u.type==="boss"?60:1; addCoins(c); if(u.type==="boss")floatText(u.x,u.y-40,"+"+c+"🪙","#ffd23e"); }
+  if(u.type==="splitter"){ for(let i=0;i<2;i++){ const m=spawnRed("mini",u.x+rand(-14,14),u.y+rand(-6,10)); if(m)m.lane=u.lane; } }
   if(u.type==="boss"){ G.boss=null; G.shake=11; beep(90,.4,"triangle");
     floatText(u.x,u.y-56,"BOSS 해방!","#7be495"); ringFx(SX(u.x),SZ(u.y),"#ffd23e",4); }
 }
@@ -365,7 +417,7 @@ function fireUlt(){
 function spawnChampion(){
   if(!G||G.state!=="playing"||G.champ<100||G.counter)return;
   G.champ=0; G.champReady=false;
-  const c=spawnBlue(G.cannonX,CANNON_Y-30,{r:30,hp:170,champ:true});
+  const c=spawnBlue(G.cannonX,CANNON_Y-30,{r:30,hp:170,champ:true,lane:G.lane});
   if(c){ banner("⭐ 챔피언 출격!"); beep(660,.25,"triangle"); setTimeout(()=>beep(990,.3,"triangle"),130);
     G.shake=Math.max(G.shake,5); vibrate(70);
     ringFx(SX(c.x),SZ(c.y),"#ffd23e",3.2); burst(c.x,c.y,"#ffd23e",30); }
@@ -382,17 +434,20 @@ function update(dt){
   if(G.recoil>0)G.recoil=Math.max(0,G.recoil-dt*9);
   scrollPlates(dt);
   if(G.countPop>0)G.countPop-=dt;
-  const spd=520;
-  if(G.keys.ArrowLeft)G.targetX-=spd*dt;
-  if(G.keys.ArrowRight)G.targetX+=spd*dt;
-  G.targetX=clamp(G.targetX,LANE_L+22,LANE_R-22);
-  G.cannonX+=(G.targetX-G.cannonX)*Math.min(1,dt*18);
+  /* 3레인 스냅 이동: 캐릭터는 세 위치에만 선다 */
+  G.targetX=laneCenter(G.lane);
+  const prevCX=G.cannonX;
+  G.cannonX+=(G.targetX-G.cannonX)*Math.min(1,dt*13);
+  if(Math.abs(G.targetX-prevCX)>6&&Math.random()<0.55)
+    burst(G.cannonX,CANNON_Y-6,"#bfe6ff",1); /* 이동 잔상 */
+  if(G.comboT>0){ G.comboT-=dt; if(G.comboT<=0)G.combo=0; }
+  if(G.fever>0)G.fever-=dt;
   const firing=true; /* 자동 발사 */
   G.fireTimer-=dt;
-  const rate=(G.fireRate+G.gateFire)*(G.counter?2.2:1);
+  const rate=(G.fireRate+G.gateFire)*(G.counter?2.2:1)*(G.fever>0?1.6:1);
   while(firing&&G.fireTimer<=0){
     G.fireTimer+=1/rate;
-    spawnBlue(G.cannonX,CANNON_Y-34);
+    spawnBlue(G.cannonX,CANNON_Y-34,{lane:G.lane});
     G.recoil=1; sfxShoot();
     if(!G.counter)G.champ=Math.min(100,G.champ+0.16);
   }
@@ -400,7 +455,7 @@ function update(dt){
   if(G.turrets>0&&!G.counter){
     G.turretTimer-=dt;
     if(G.turretTimer<=0){ G.turretTimer=0.9;
-      for(let i=0;i<G.turrets;i++) spawnBlue(i%2?LANE_R-14:LANE_L+14,640-Math.floor(i/2)*36);
+      for(let i=0;i<G.turrets;i++){ const tl=i%2?2:0; spawnBlue(laneCenter(tl),640-Math.floor(i/2)*36,{lane:tl}); }
     }
   }
   if(G.champ>=100&&!G.champReady&&!G.counter){ G.champReady=true; banner("⭐ 챔피언 준비! 버튼을 눌러라"); beep(1046,.22,"triangle"); vibrate(45); }
@@ -424,25 +479,6 @@ function update(dt){
     G.counterT-=dt;
     if(G.towerHP<=0||G.counterT<=0) finishCounter();
   }
-  G.gates.forEach((g,gi)=>{
-    if(g.moving){
-      const amp=[30,58,42][gi]||40;
-      g.split=W/2+Math.sin(G.time*(0.65+gi*0.28)+g.phase)*amp;
-      g.changeT-=dt;
-      if(g.changeT<=0&&G.waveState==="spawning"){
-        g.changeT=rand(6,10);
-        const side=Math.random()<0.5?g.left:g.right;
-        const pool=Math.random()<0.3?["div2","minus20"]:["x2","x3","+15","fire"];
-        let t=choice(pool); if(t===side.t)t=choice(pool);
-        side.t=t;
-        side.pool=t==="+15"?15+G.gateBonus*5:t==="minus20"?20:Infinity;
-        const cx=side===g.left?(LANE_L+g.split)/2:(g.split+LANE_R)/2;
-        burst(cx,g.y,(t==="div2"||t==="minus20")?"#f23b30":"#57b6ff",14);
-        floatText(cx,g.y-34,"게이트 변경!","#ffffff");
-        beep(1175,.12,"sine",.05);
-      }
-    }
-  });
   const snowSlow=G.boss&&G.boss.bossIdx===1;
   const royalBuff=G.boss&&G.boss.bossIdx===4;
   for(const u of G.blues){
@@ -450,11 +486,19 @@ function update(dt){
     let sp=u.champ?95:150;
     if(snowSlow&&u.y<460)sp*=0.55;
     u.y-=sp*dt; u.x+=u.vx*dt; u.bob+=dt*11;
-    if(u.x<LANE_L+8){u.x=LANE_L+8;u.vx=Math.abs(u.vx);}
-    if(u.x>LANE_R-8){u.x=LANE_R-8;u.vx=-Math.abs(u.vx);}
-    G.gates.forEach((g,gi)=>{
-      if(prevY>g.y&&u.y<=g.y&&!u.passed.has(g.id)){ u.passed.add(g.id); applyGate(u,u.x<g.split?g.left:g.right); }
-    });
+    const lc=laneCenter(u.lane);
+    u.vx+=(lc-u.x)*dt*2.2; /* 자기 레인 안에서만 흔들림 */
+    u.x=clamp(u.x,lc-LANE_W/2+10,lc+LANE_W/2-10);
+    for(const g of G.gates){
+      if(g.dead||u.passed.has(g.id))continue;
+      if(prevY>g.y&&u.y<=g.y){
+        u.passed.add(g.id);
+        if(u.lane===g.lane){
+          if(u.champ)damageGate(g,10);
+          else { applyGate(u,g); damageGate(g,1); }
+        }
+      }
+    }
     for(const w of G.walls){
       if(w.hp>0&&u.y<w.y+w.h&&u.y>w.y-6&&wallBlockedAt(w,u.x)){
         if(u.champ){ damageWall(w,u.x,dt*60); }
@@ -479,8 +523,11 @@ function update(dt){
     if(!blocked)u.y+=sp*dt*(u.dashBoost>0?2.6:1);
     if(u.dashBoost>0)u.dashBoost-=dt;
     u.x+=u.vx*dt;
-    if(u.x<LANE_L+u.r){u.x=LANE_L+u.r;u.vx=Math.abs(u.vx);}
-    if(u.x>LANE_R-u.r){u.x=LANE_R-u.r;u.vx=-Math.abs(u.vx);}
+    if(u.type!=="boss"){
+      const lc=laneCenter(u.lane);
+      u.vx+=(lc-u.x)*dt*1.6;
+      u.x=clamp(u.x,lc-LANE_W/2+u.r,lc+LANE_W/2-u.r);
+    }
     if(u.type==="healer"||(u.type==="boss"&&u.bossIdx===2)){
       u.healT-=dt;
       if(u.healT<=0){ u.healT=1.2;
@@ -510,13 +557,48 @@ function update(dt){
 }
 function bossAI(u,dt){
   u.skillT-=dt;
+  /* 보스 레인 이동: 세 레인 사이를 오감 */
+  u.laneT-=dt;
+  if(u.laneT<=0){ u.laneT=rand(3.2,5); u.targetLane=Math.floor(rand(0,3)); }
+  u.lane=u.targetLane;
+  u.x+=(laneCenter(u.targetLane)-u.x)*Math.min(1,dt*2.2);
+  /* 레인 예고 공격: 바닥 빨간 표시 후 해당 레인 강타, 이동으로 회피 */
+  if(!G.bossAtk){
+    G.bossAtkT-=dt;
+    if(G.bossAtkT<=0){
+      const lane=Math.random()<0.55?G.lane:Math.floor(rand(0,3));
+      G.bossAtk={lane,t:1.15};
+      floatText(laneCenter(lane),560,"⚠ 레인 공격! 피해라","#ffb3ab");
+      beep(1180,.16,"square",.05); vibrate(35);
+    }
+  } else {
+    G.bossAtk.t-=dt;
+    if(G.bossAtk.t<=0){
+      const lane=G.bossAtk.lane; G.bossAtk=null; G.bossAtkT=rand(4.5,6.5);
+      const cx=laneCenter(lane);
+      burstWorld(SX(cx),0.7,SZ(560),"#f23b30",52,5);
+      burstWorld(SX(cx),0.7,SZ(400),"#ff8a3d",36,4);
+      ringFx(SX(cx),SZ(620),"#f23b30",3);
+      beep(75,.45,"sawtooth",.11); G.shake=Math.max(G.shake,9); vibrate(90);
+      let hit=0;
+      for(const b of G.blues)if(!b.champ&&b.lane===lane&&b.y>300){ b.hp=0; hit++; }
+      if(hit)floatText(cx,520,"병력 "+hit+" 소멸!","#ffb3ab");
+      if(G.lane===lane){
+        G.baseHP-=12; floatText(cx,BASE_Y-40,"직격! 기지 -12","#ffb3ab");
+        if(G.baseHP<=0){ G.baseHP=0; gameOver(); }
+      } else {
+        floatText(laneCenter(G.lane),620,"회피 성공!","#7be495");
+        addCombo(3);
+      }
+    }
+  }
   if(u.bossIdx===0&&u.skillT<=0){ u.skillT=3.2;
     for(let i=0;i<4;i++){ const m=spawnRed("normal",u.x+rand(-46,46),u.y+30); if(m)m.color="#3b82f6"; }
     burst(u.x,u.y,"#38bdf8",16);
   }
   if(u.bossIdx===3){
     u.dashT-=dt;
-    if(u.dashT<=0){ u.dashT=rand(2.4,3.6); u.x=rand(LANE_L+50,LANE_R-50); u.dashBoost=0.7; burst(u.x,u.y,"#5eead4",18); }
+    if(u.dashT<=0){ u.dashT=rand(2.4,3.6); u.targetLane=Math.floor(rand(0,3)); u.x=laneCenter(u.targetLane); u.dashBoost=0.7; burst(u.x,u.y,"#5eead4",18); }
   }
   if(u.bossIdx===4&&u.skillT<=0){ u.skillT=4;
     G.reds.forEach(o=>{ if(o.type!=="boss")o.hp=Math.min(o.maxHp,o.hp+2); });
@@ -838,7 +920,7 @@ function syncTurrets(){
   while(turretGroup.children.length<G.turrets){
     const i=turretGroup.children.length;
     const g=new THREE.Group();
-    const x=i%2?LANE_R-14:LANE_L+14, y=640-Math.floor(i/2)*36;
+    const x=laneCenter(i%2?2:0), y=640-Math.floor(i/2)*36;
     g.position.set(SX(x),0,SZ(y));
     cyl(0.34,0.44,0.5,0x1553b8,0,0.25,0,g);
     ball(0.4,0x2f8bff,0,0.68,0,g,1,0.9,1);
@@ -850,66 +932,86 @@ function syncTurrets(){
   while(turretGroup.children.length>G.turrets)turretGroup.remove(turretGroup.children[turretGroup.children.length-1]);
 }
 
-/* ---------- 게이트 ---------- */
+/* ---------- 3레인 표시 ---------- */
+const laneHighlight=new THREE.Mesh(new THREE.PlaneGeometry(LANE_W/40-0.15,30),
+  new THREE.MeshBasicMaterial({color:0x57b6ff,transparent:true,opacity:0.16,depthWrite:false}));
+laneHighlight.rotation.x=-Math.PI/2; laneHighlight.position.set(0,0.14,-4); laneHighlight.renderOrder=1;
+scene.add(laneHighlight);
+for(const bx of[175,305]){
+  const div=new THREE.Mesh(new THREE.BoxGeometry(0.14,0.035,86),
+    new THREE.MeshBasicMaterial({color:0xffffff,transparent:true,opacity:0.75}));
+  div.position.set(SX(bx),0.13,-31); scene.add(div);
+}
+/* 보스 레인 예고 표시 */
+const bossAtkStrip=new THREE.Mesh(new THREE.PlaneGeometry(LANE_W/40-0.1,17),
+  new THREE.MeshBasicMaterial({color:0xf23b30,transparent:true,opacity:0,depthWrite:false}));
+bossAtkStrip.rotation.x=-Math.PI/2; bossAtkStrip.position.set(0,0.16,2.2); bossAtkStrip.renderOrder=2;
+scene.add(bossAtkStrip);
+const bossAtkWarn=makeTextSprite(2.6,1.3); bossAtkWarn.visible=false; scene.add(bossAtkWarn);
+function syncLaneFx(t){
+  laneHighlight.position.x=SX(laneCenter(G.lane));
+  laneHighlight.material.opacity=0.21+Math.sin(t*4)*0.05+(G.fever>0?0.12:0);
+  laneHighlight.material.color.set(G.fever>0?0xffa53d:0x57b6ff);
+  if(G.bossAtk){
+    bossAtkStrip.position.x=SX(laneCenter(G.bossAtk.lane));
+    bossAtkStrip.material.opacity=0.22+Math.abs(Math.sin(t*11))*0.3;
+    bossAtkWarn.visible=true;
+    bossAtkWarn.position.set(SX(laneCenter(G.bossAtk.lane)),2.5,SZ(600));
+    setSpriteText(bossAtkWarn,"⚠","#ffffff","rgba(160,20,10,0.95)",110);
+  } else { bossAtkStrip.material.opacity=0; bossAtkWarn.visible=false; }
+}
+
+/* ---------- 게이트 (개별 판: 하강 + 내구도 + 파괴) ---------- */
 const gateGroup=new THREE.Group(); scene.add(gateGroup);
-let builtGates=null;
-function buildGates(){
-  gateGroup.clear();
-  builtGates=G.gates;
-  for(const g of G.gates){
-    const grp=new THREE.Group(); grp.position.z=SZ(g.y); gateGroup.add(grp);
-    g._grp=grp; g._panels=[];
-    for(const side of[0,1]){
-      const gate=side?g.right:g.left;
-      const neg=gate.t==="div2"||gate.t==="minus20";
-      const col=neg?0xf23b30:0x2f8bff;
-      const panel=new THREE.Mesh(new THREE.BoxGeometry(1,1.55,0.09),
-        new THREE.MeshStandardMaterial({color:col,transparent:true,opacity:0.42,roughness:0.25,
-          emissive:col,emissiveIntensity:0.28,depthWrite:false,side:THREE.DoubleSide}));
-      panel.position.y=0.95; grp.add(panel);
-      const frameMat=MAT(neg?0xc22418:0x1d6fe8,0.5);
-      const top=new THREE.Mesh(new THREE.BoxGeometry(1,0.14,0.16),frameMat);
-      top.position.y=1.78; top.castShadow=true; grp.add(top);
-      const bot=new THREE.Mesh(new THREE.BoxGeometry(1,0.12,0.16),frameMat);
-      bot.position.y=0.14; grp.add(bot);
-      const txt=makeTextSprite(2.3,1.15); txt.position.y=1.0; grp.add(txt);
-      g._panels.push({panel,top,bot,txt,gate,neg,frameMat});
-    }
-    /* 기둥 3개 (양끝+중앙) */
-    g._posts=[];
-    for(let i=0;i<3;i++){
-      const post=cyl(0.09,0.11,1.95,0xe8edf2,0,0.98,0,grp,12);
-      const cap=ball(0.15,0xffd23e,0,2.02,0,grp);
-      g._posts.push({post,cap});
-    }
+function buildGateMesh(g){
+  const grp=new THREE.Group();
+  const col=g.neg?0xf23b30:0x2f8bff;
+  const w=LANE_W/40-0.28;
+  const panel=new THREE.Mesh(new THREE.BoxGeometry(w,1.7,0.1),
+    new THREE.MeshStandardMaterial({color:col,transparent:true,opacity:0.44,roughness:0.25,
+      emissive:col,emissiveIntensity:0.3,depthWrite:false,side:THREE.DoubleSide}));
+  panel.position.y=1.02; grp.add(panel);
+  const frameMat=MAT(g.neg?0xc22418:0x1d6fe8,0.5);
+  const top=new THREE.Mesh(new THREE.BoxGeometry(w,0.16,0.18),frameMat);
+  top.position.y=1.94; top.castShadow=true; grp.add(top);
+  const bot=new THREE.Mesh(new THREE.BoxGeometry(w,0.14,0.18),frameMat);
+  bot.position.y=0.13; grp.add(bot);
+  for(const sx of[-1,1]){
+    const post=cyl(0.09,0.11,2.1,0xe8edf2,sx*(w/2+0.05),1.05,0,grp,12);
+    ball(0.15,0xffd23e,sx*(w/2+0.05),2.18,0,grp);
   }
+  /* 금 간 표현: 어두운 균열 막대, 피해 단계마다 표시 */
+  const cracks=[];
+  const crackMat=new THREE.MeshBasicMaterial({color:0x10233f,transparent:true,opacity:0.85});
+  [[-0.7,1.35,0.7],[-0.25,0.85,-0.6],[0.35,1.45,0.5],[0.75,0.7,-0.8],[0.05,1.1,0.15]].forEach(c=>{
+    const m=new THREE.Mesh(new THREE.BoxGeometry(0.055,1.05,0.03),crackMat);
+    m.position.set(c[0],c[1],0.08); m.rotation.z=c[2]; m.visible=false; grp.add(m); cracks.push(m);
+  });
+  const txt=makeTextSprite(2.5,1.25); txt.position.y=1.12; grp.add(txt);
+  const hpTxt=makeTextSprite(1.7,0.85); hpTxt.position.y=2.62; grp.add(hpTxt);
+  grp.position.set(SX(laneCenter(g.lane)),0,SZ(g.y));
+  gateGroup.add(grp);
+  g._grp=grp; g._panel=panel; g._txt=txt; g._hpTxt=hpTxt; g._cracks=cracks;
 }
 function syncGates(t){
-  if(builtGates!==G.gates)buildGates();
+  const alive=new Set();
   for(const g of G.gates){
-    if(g._grp)g._grp.position.z=SZ(g.y);
-    const splitX=SX(g.split);
-    const spans=[[-LANE_HW,splitX],[splitX,LANE_HW]];
-    g._panels.forEach((p,i)=>{
-      const [x1,x2]=spans[i], w=Math.max(0.3,x2-x1-0.12), cx=(x1+x2)/2;
-      const dead=(p.gate.t==="+15"||p.gate.t==="minus20")&&p.gate.pool<=0;
-      const negNow=p.gate.t==="div2"||p.gate.t==="minus20";
-      if(negNow!==p.neg){ p.neg=negNow;
-        p.panel.material.color.set(negNow?0xf23b30:0x2f8bff);
-        p.panel.material.emissive.set(negNow?0xf23b30:0x2f8bff);
-        p.frameMat.color.set(negNow?0xc22418:0x1d6fe8);
-      }
-      p.panel.scale.x=w; p.panel.position.x=cx;
-      p.panel.material.opacity=dead?0.13:0.34+Math.sin(t*3.2+i*1.7)*0.05;
-      p.top.scale.x=w; p.top.position.x=cx;
-      p.bot.scale.x=w; p.bot.position.x=cx;
-      p.txt.position.x=cx;
-      p.txt.material.opacity=dead?0.35:1;
-      setSpriteText(p.txt,gateLabel(p.gate),"#ffffff",p.neg?"rgba(140,20,10,0.95)":"rgba(15,70,180,0.95)",100);
-    });
-    const postX=[-LANE_HW+0.06,splitX,LANE_HW-0.06];
-    g._posts.forEach((p,i)=>{ p.post.position.x=postX[i]; p.cap.position.x=postX[i]; });
+    if(!g._grp)buildGateMesh(g);
+    alive.add(g._grp);
+    const ratio=clamp(g.hp/g.maxHp,0,1);
+    g._grp.position.z=SZ(g.y);
+    g._grp.position.x=SX(laneCenter(g.lane))+(g.shakeT>0?rand(-0.05,0.05):0);
+    g._grp.rotation.z=(1-ratio)*0.045+(g.shakeT>0?rand(-0.02,0.02):0);
+    g._panel.material.opacity=0.3+ratio*0.2+Math.sin(t*3.2+g.id)*0.04;
+    g._panel.material.emissiveIntensity=g.flashT>0?1.5:0.3;
+    const crackN=ratio>0.75?0:ratio>0.5?2:ratio>0.28?4:5;
+    g._cracks.forEach((c,i)=>c.visible=i<crackN);
+    setSpriteText(g._txt,gateLabel(g),"#ffffff",g.neg?"rgba(140,20,10,0.95)":"rgba(15,70,180,0.95)",104);
+    setSpriteText(g._hpTxt,"♥"+Math.max(0,Math.ceil(g.hp)),
+      ratio>0.5?"#ffffff":ratio>0.28?"#ffd23e":"#ffb3ab",g.neg?"rgba(140,20,10,0.95)":"rgba(15,70,180,0.95)",88);
   }
+  for(let i=gateGroup.children.length-1;i>=0;i--)
+    if(!alive.has(gateGroup.children[i]))gateGroup.remove(gateGroup.children[i]);
 }
 
 /* ---------- 벽 ---------- */
@@ -1370,7 +1472,7 @@ function showMenu(){
   G.state="menu";
   showPanel(`
     <h1>IDOL <b>CONTROL</b></h1>
-    <p>Mob Control 패러디 디펜스!<br>최애 보스 5종이 이끄는 빨간 몹을 막아라.<br>병력은 <b>자동 발사</b>, 드래그로 움직이며 게이트로 불려라.</p>
+    <p>Mob Control 패러디 디펜스!<br>최애 보스 5종이 이끄는 빨간 몹을 막아라.<br>병력은 <b>자동 발사</b>, 세 레인 사이를 오가며 게이트로 불려라.</p>
     <p style="margin-bottom:2px"><b>캐릭터 선택</b> (능력치 동일)</p>
     <div class="chars">${CHAR_DEFS.map((c,i)=>`<button class="charBtn ${i===(save.char||0)?"sel":""}" data-char="${i}"><img src="${SPRITE_DATA[c.file]}" alt="${c.name}">${c.name}</button>`).join("")}</div>
     <p>🪙 <b>${save.coins}</b> · 최고 스테이지 <b>${save.best||"-"}</b></p>
@@ -1379,10 +1481,11 @@ function showMenu(){
       <button id="buyFire" ${save.coins<fireCost()?"disabled":""}>연사 Lv.${save.permFire}<br>🪙 ${fireCost()}</button>
       <button id="buyBase" ${save.coins<baseCost()?"disabled":""}>기지 HP Lv.${save.permBase}<br>🪙 ${baseCost()}</button>
     </div>
-    <p style="font-size:12px">조작: 드래그/마우스/←→ 이동만 하면 자동 발사<br>
-    ×2·+15 게이트로 병력 증식, ÷2·-20은 피하기!<br>
-    게이트·벽 판이 아래로 내려오니, 병력으로 벽을 깨고 구멍으로 통과!<br>챔피언 게이지가 차면 ⭐ 버튼으로 소환.<br>
-    보스 5종을 해방하고 반격으로 탑을 부수자!</p>`);
+    <p style="font-size:12px">조작: 스와이프/좌우 탭/←→ 로 세 레인 이동, 병력은 자동 발사<br>
+    게이트는 북쪽에서 랜덤 레인으로 내려온다. 같은 레인에서 맞히면<br>
+    효과가 적용되고 게이트가 금 가다 깨진다. ÷2·-20 레인은 피하기!<br>
+    벽도 병력으로 깨서 구멍으로 통과. 보스 레인 예고는 이동으로 회피!<br>
+    챔피언 게이지가 차면 ⭐ 버튼으로 소환. 보스 5종을 해방하자!</p>`);
   panel.querySelectorAll(".charBtn").forEach(el=>el.onclick=()=>{
     save.char=parseInt(el.dataset.char,10); persist();
     setPlayerChar(save.char); beep(880,.12,"triangle",.06); showMenu();
@@ -1482,7 +1585,9 @@ function syncHUD(){
   bn.style.opacity=G.bannerT>0?clamp(G.bannerT,0,1):0;
   const sc=G.bannerT>1.9?1+(G.bannerT-1.9)*1.4:1;
   bn.style.transform="scale("+sc+")";
-  $("counterTxt").textContent=G.counter?("반격 남은 시간 "+Math.ceil(G.counterT)+"초 · 탑 HP "+Math.max(0,Math.ceil(G.towerHP))):"";
+  $("counterTxt").textContent=G.counter?("반격 남은 시간 "+Math.ceil(G.counterT)+"초 · 탑 HP "+Math.max(0,Math.ceil(G.towerHP)))
+    :G.fever>0?("🔥 피버 "+Math.ceil(G.fever)+"초 · "+G.combo+" 콤보")
+    :G.combo>=5?(G.combo+" 콤보"):"";
 }
 
 /* ---------- 입력 ---------- */
@@ -1491,13 +1596,38 @@ function pointerX(e){
   return (e.clientX-r.left)/r.width*W;
 }
 const glCanvas=renderer.domElement;
-glCanvas.addEventListener("pointerdown",e=>{ if(!G)return; G.targetX=pointerX(e);
-  try{glCanvas.setPointerCapture(e.pointerId);}catch(err){} });
-glCanvas.addEventListener("pointermove",e=>{ if(G)G.targetX=pointerX(e); });
-["pointerup","pointercancel"].forEach(ev=>glCanvas.addEventListener(ev,()=>{ if(G)G.firing=false; }));
+function moveLane(d){
+  if(!G||G.state!=="playing")return;
+  const nl=clamp(G.lane+d,0,2);
+  if(nl!==G.lane){ G.lane=nl; beep(700,.06,"sine",.03); vibrate(12); }
+}
+let ptrStart=null;
+glCanvas.addEventListener("pointerdown",e=>{
+  if(!G)return;
+  ptrStart={x:e.clientX,y:e.clientY,t:performance.now(),lx:e.clientX};
+  try{glCanvas.setPointerCapture(e.pointerId);}catch(err){}
+});
+glCanvas.addEventListener("pointermove",e=>{
+  if(!G||!ptrStart)return;
+  const dx=e.clientX-ptrStart.lx;
+  if(dx>34){ moveLane(1); ptrStart.lx=e.clientX; }
+  else if(dx<-34){ moveLane(-1); ptrStart.lx=e.clientX; }
+});
+["pointerup","pointercancel"].forEach(ev=>glCanvas.addEventListener(ev,e=>{
+  if(G&&ptrStart&&ev==="pointerup"){
+    const moved=Math.abs(e.clientX-ptrStart.x);
+    if(moved<14&&performance.now()-ptrStart.t<350){
+      /* 좌우 탭: 화면 왼쪽 절반이면 왼쪽 레인, 오른쪽이면 오른쪽 레인 */
+      moveLane(pointerX(e)<W/2?-1:1);
+    }
+  }
+  ptrStart=null; if(G)G.firing=false;
+}));
 window.addEventListener("keydown",e=>{
   if(!G)return; G.keys[e.key]=true;
   if(e.key===" ")e.preventDefault();
+  if(e.key==="ArrowLeft"||e.key==="a"||e.key==="A")moveLane(-1);
+  if(e.key==="ArrowRight"||e.key==="d"||e.key==="D")moveLane(1);
   if(e.key==="Escape"||e.key==="p"||e.key==="P")togglePause();
   if(e.key==="q"||e.key==="Q")fireUlt();
   if(e.key==="c"||e.key==="C")spawnChampion();
@@ -1511,7 +1641,7 @@ $("pauseBtn").onclick=togglePause;
 /* ---------- 씬 동기화 + 루프 ---------- */
 let prevCannonX=W/2;
 function syncScene(t,dt){
-  syncGates(t); syncWalls(); syncUnits(t); syncBoss(t); syncChampion(t); syncTurrets();
+  syncGates(t); syncLaneFx(t); syncWalls(); syncUnits(t); syncBoss(t); syncChampion(t); syncTurrets();
   syncCountSprite(blueCountSprite,G.blues,"rgba(15,70,180,0.95)");
   syncCountSprite(redCountSprite,G.reds,"rgba(160,25,15,0.95)");
   /* 플레이어 캐릭터 (구 대포 대체) */
@@ -1557,7 +1687,7 @@ function loop(now){
   requestAnimationFrame(loop);
 }
 requestAnimationFrame(loop);
-window.__mobDefense={get G(){return G;},startGame,startWave,spawnBoss,fireUlt,spawnChampion,save,scene,camera,renderer,setPlayerChar,CHAR_DEFS,damageWall};
+window.__mobDefense={get G(){return G;},startGame,startWave,spawnBoss,fireUlt,spawnChampion,save,scene,camera,renderer,setPlayerChar,CHAR_DEFS,damageWall,damageGate,moveLane,LANES};
 </script>
 </body>
 </html>
