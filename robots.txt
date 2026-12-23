@@ -1,0 +1,4 @@
+User-agent: *
+Allow: /
+
+Sitemap: https://idol-control.vercel.app/sitemap.xml

@@ -1,0 +1,28 @@
+{
+  "rewrites": [
+    {
+      "source": "/favicon.ico",
+      "destination": "/api/icon?ico=1"
+    },
+    {
+      "source": "/apple-touch-icon.png",
+      "destination": "/api/icon?s=180"
+    },
+    {
+      "source": "/apple-touch-icon-precomposed.png",
+      "destination": "/api/icon?s=180"
+    },
+    {
+      "source": "/icon-192.png",
+      "destination": "/api/icon?s=192"
+    },
+    {
+      "source": "/icon-512.png",
+      "destination": "/api/icon?s=512"
+    },
+    {
+      "source": "/og-image.png",
+      "destination": "/api/og"
+    }
+  ]
+}
