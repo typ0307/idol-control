@@ -457,7 +457,7 @@ function spawnElite(){
 const GATE_EXIT=700;
 function gateHP(t){
   const w=G.wave;
-  return Math.round({x2:14+w*2,x3:20+w*3,"+15":10+w*2,fire:8+w*1.5,div2:16+w*2,minus20:14+w*2}[t]);
+  return Math.round({x2:12+w*2,x3:17+w*3,"+15":9+w*2,fire:7+w*1.5,div2:16+w*2,minus20:14+w*2}[t]);
 }
 function makeGate(y,lane,forceT){
   const pos=["x2","x2","x3","+15","+15","fire"];
@@ -487,12 +487,12 @@ function initPlates(){
   G.gates=[makeGate(190,lanes[0],"x2"),makeGate(330,lanes[1],"+15"),
            makeGate(470,lanes[2],"x2"),makeGate(600,lanes[0],"fire")];
   G.walls=G.counter?[]:[makeWallAt(390,Math.floor(rand(0,3)))];
-  G.gateTimer=0.7; G.wallTimer=5;
+  G.gateTimer=0.45; G.wallTimer=5;
 }
 function makeGates(counter){ if(!G.gates.length)initPlates(); }
 function makeWalls(){ if(!G.gates.length)initPlates(); }
 function plateSpeed(){
-  let sp=50+Math.min(20,G.wave*2.2);
+  let sp=68+Math.min(34,G.wave*3);
   if(G.boss)sp*=0.8;
   if(G.waveState==="break")sp*=0.45;
   return sp;
@@ -509,14 +509,14 @@ function scrollPlates(dt){
   if(G.waveState==="spawning"||G.counter){
     G.gateTimer-=dt;
     if(G.gateTimer<=0){
-      const used=new Set(G.gates.filter(g=>g.y<250).map(g=>g.lane));
+      const used=new Set(G.gates.filter(g=>g.y<210).map(g=>g.lane));
       const free=[0,1,2].filter(l=>!used.has(l));
-      if(G.gates.length>=8||!free.length){ G.gateTimer=0.3; }
+      if(G.gates.length>=10||!free.length){ G.gateTimer=0.2; }
       else{
-        G.gateTimer=clamp(1.35-G.wave*0.06,0.8,1.35)*rand(0.8,1.15);
+        G.gateTimer=clamp(0.95-G.wave*0.04,0.55,0.95)*rand(0.8,1.1);
         const g1=makeGate(112,choice(free)); G.gates.push(g1);
         burst(g1.x||laneCenter(g1.lane),112,"#c084fc",5); /* 포털에서 쏟아짐 */
-        if(Math.random()<0.45&&free.length>1&&G.gates.length<8){
+        if(Math.random()<0.6&&free.length>1&&G.gates.length<10){
           const rest=free.filter(l=>l!==g1.lane);
           if(rest.length){ const g2=makeGate(112,choice(rest)); G.gates.push(g2);
             burst(laneCenter(g2.lane),112,"#38bdf8",5); }
