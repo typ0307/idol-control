@@ -1,0 +1,54 @@
+name: Sync Game Versions to Main
+
+on:
+  push:
+    branches:
+      - gemini
+      - chatgpt
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+concurrency:
+  group: sync-game-versions
+  cancel-in-progress: false
+
+jobs:
+  sync:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout main branch
+        uses: actions/checkout@v4
+        with:
+          ref: main
+          fetch-depth: 0
+
+      - name: Setup Node.js
+        uses: actions/setup-node@v4
+        with:
+          node-version: 20
+
+      - name: Sync gemini and chatgpt builds
+        run: |
+          mkdir -p /tmp/idol-sync
+          if git rev-parse --verify origin/gemini >/dev/null 2>&1; then
+            git show origin/gemini:index.html > /tmp/idol-sync/gemini.html
+            node scripts/sync-version.mjs gemini /tmp/idol-sync/gemini.html gemini/index.html
+          fi
+          if git rev-parse --verify origin/chatgpt >/dev/null 2>&1; then
+            git show origin/chatgpt:index.html > /tmp/idol-sync/chatgpt.html
+            node scripts/sync-version.mjs chatgpt /tmp/idol-sync/chatgpt.html chatgpt/index.html
+          fi
+
+      - name: Commit and push updated versions to main
+        run: |
+          if git diff --quiet gemini/index.html chatgpt/index.html; then
+            echo "No version changes to commit."
+            exit 0
+          fi
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          git add gemini/index.html chatgpt/index.html
+          git commit -m "자동 동기화: gemini/chatgpt 버전 빌드 반영"
+          git push origin main

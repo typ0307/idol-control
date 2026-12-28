@@ -6,6 +6,14 @@ Three.js 기반 3D: 회색 도로 레인·초록 잔디·하늘 배경의 캐주
 
 배포: https://idol-control.vercel.app (GitHub `typ0307/idol-control` main 푸시 시 자동 재배포)
 
+## 버전 선택 (Gemini · ChatGPT)
+
+메인 화면(`/`)에서 두 가지 버전을 선택해 플레이할 수 있으며, 각 버전의 세이브 데이터(`mobDefenseSave_gemini` / `mobDefenseSave_chatgpt`)는 독립 저장된다.
+
+- **Gemini 버전** (`/gemini/`): `gemini` 브랜치 빌드 — 네온 스테이지 5탭 로비, 15종 전원 고유 스킬, 3레인 속성 시각화, 상단 과녁판·벽돌 벽 제거, 피버·보스 젬 전체 흡수, 진화 조합 힌트
+- **ChatGPT 버전** (`/chatgpt/`): `chatgpt` 브랜치 빌드 — 공원 출격 로비, 적 출현 예고 화살표 및 레인 선점 보너스(+2코인), 보스 완벽 회피 보상, 타 레인 약점 보스 자동 조준
+- **자동 동기화**: `gemini` 또는 `chatgpt` 브랜치에 푸시하면 GitHub Actions(`.github/workflows/sync-versions.yml`)가 `scripts/sync-version.mjs`를 실행해 `main`의 `gemini/index.html`·`chatgpt/index.html`을 자동 갱신한다.
+
 ## 조작
 
 - 스와이프 / 화면 좌우 탭 / ←→ (A·D) : 세 레인 사이 이동 (이동 장소는 오직 세 군데, 총은 **자동 사격**)
